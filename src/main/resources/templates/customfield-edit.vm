@@ -1,0 +1,11 @@
+#customControlHeader ($action $customField.id $customField.name $fieldLayoutItem.required $displayParameters $auiparams)
+<div class="gfm-field-wrapper">
+    <textarea class="textarea long-field gfm-textarea"
+              id="$customField.id"
+              name="$customField.id"
+              rows="10"
+              #if($gfmIssueKey)data-issuekey="$gfmHelper.encodeHtml($gfmIssueKey)"#end
+              #if($gfmIssueId)data-issueid="$gfmHelper.encodeHtml($gfmIssueId)"#end>
+#if($gfmHelper)$gfmHelper.encodeHtml($!value)#else$textutils.htmlEncode($!value)#end</textarea>
+</div>
+#customControlFooter ($action $customField.id $fieldLayoutItem.fieldDescription $displayParameters $auiparams)

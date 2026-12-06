@@ -1,0 +1,21 @@
+#if($singleLine)
+<input class="textfield text long-field"
+       id="$fieldId"
+       name="$fieldId"
+       #if($maxlength)maxlength="$maxlength"#end
+       type="text"
+       value="$textutils.htmlEncode($!value)"/>
+#else
+<div class="gfm-field-wrapper">
+    <textarea class="textarea long-field gfm-textarea"
+              id="$fieldId"
+              name="$fieldId"
+              #if($accesskey)accesskey="$accesskey"#end
+              #if($cols)cols="$cols"#end
+              #if($rows)rows="$rows"#else rows="10"#end
+              #if($maxlength)maxlength="$maxlength"#end
+              #if($data-projectkey)data-projectkey="$data-projectkey"#end
+              #if($data-issuekey)data-issuekey="$data-issuekey"#end>
+$textutils.htmlEncode($!value)</textarea>
+</div>
+#end

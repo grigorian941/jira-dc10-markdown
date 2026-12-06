@@ -1,0 +1,5 @@
+#if($value)
+<div class="gfm-rendered-content" data-gfm-field-id="$customField.id">
+    $gfmHelper.render($value, $issue)
+</div>
+#end

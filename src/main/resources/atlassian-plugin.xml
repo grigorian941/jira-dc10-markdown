@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<atlassian-plugin key="${project.groupId}.${project.artifactId}" name="${project.name}" plugins-version="2">
+    <plugin-info>
+        <description>${project.description}</description>
+        <version>${project.version}</version>
+        <vendor name="grigorian941" url="https://github.com/grigorian941/jira-dc10-markdown"/>
+        <param name="atlassian-data-center-compatible">true</param>
+        <param name="atlassian-data-center-status">compatible</param>
+    </plugin-info>
+
+    <resource type="i18n" name="i18n" location="i18n/gfm-markdown"/>
+
+    <!-- 1. Dedicated Custom Field Type (direct modern replacement for Markin field) -->
+    <customfield-type key="gfm-markdown-field"
+                      name="Markdown Field (GFM)"
+                      i18n-name-key="gfm.markdown.customfield.name"
+                      class="io.jollydarwin.jira.markdown.plugin.GfmMarkdownCustomField">
+        <description key="gfm.markdown.customfield.desc">
+            GitHub Flavored Markdown field with toolbar, live split preview, and inline Ctrl+V screenshots.
+        </description>
+        <resource type="velocity" name="view" location="templates/customfield-view.vm"/>
+        <resource type="velocity" name="column-view" location="templates/customfield-column-view.vm"/>
+        <resource type="velocity" name="edit" location="templates/customfield-edit.vm"/>
+        <resource type="velocity" name="xml" location="templates/customfield-xml.vm"/>
+    </customfield-type>
+
+    <!-- 2. System & Multi-line Text Field Renderer -->
+    <jira-renderer key="gfm-markdown-renderer"
+                   name="GFM Markdown Renderer"
+                   i18n-name-key="gfm.markdown.renderer.name"
+                   class="io.jollydarwin.jira.markdown.plugin.GfmMarkdownRenderer">
+        <description key="gfm.markdown.renderer.desc">
+            Renders GitHub Flavored Markdown in Description, Comments, and multi-line text fields.
+        </description>
+        <resource type="velocity" name="edit" location="templates/markdown-edit.vm"/>
+    </jira-renderer>
+
+    <!-- 3. Wiki Macros ({markdown} and backward-compatible {markin} alias) -->
+    <macro key="markdown"
+           name="GFM Markdown Macro"
+           i18n-name-key="gfm.markdown.macro.name"
+           class="io.jollydarwin.jira.markdown.plugin.GfmMarkdownMacro">
+        <description key="gfm.markdown.macro.desc">Renders GitHub Flavored Markdown inside Wiki fields.</description>
+    </macro>
+
+    <macro key="markin"
+           name="Markin Compatibility Macro"
+           i18n-name-key="gfm.markin.macro.name"
+           class="io.jollydarwin.jira.markdown.plugin.GfmMarkdownMacro">
+        <description key="gfm.markin.macro.desc">Backward-compatible markin macro powered by GFM engine.</description>
+    </macro>
+
+    <!-- 4. Live Preview REST v2 Endpoint (Platform 7 / Jakarta JAX-RS) -->
+    <rest key="gfm-markdown-rest" path="/markdown-gfm" version="1.0">
+        <description>Live server-side GFM preview with attachment and mention resolution.</description>
+        <package>io.jollydarwin.jira.markdown.rest</package>
+    </rest>
+
+    <!-- 5. Jira 10 Platform 7 Velocity Method Allowlist -->
+    <velocity-allowlist key="gfm-markdown-velocity-allowlist" name="GFM Markdown Velocity Allowlist">
+        <method>io.jollydarwin.jira.markdown.plugin.GfmVelocityHelper#render(java.lang.Object, com.atlassian.jira.issue.Issue)</method>
+        <method>io.jollydarwin.jira.markdown.plugin.GfmVelocityHelper#encodeHtml(java.lang.Object)</method>
+    </velocity-allowlist>
+
+    <!-- 6. Frontend Editor, Inline Screenshot Uploader, Lightbox & Hybrid MD->Wiki Paste -->
+    <web-resource key="gfm-markdown-resources" name="GFM Markdown Editor &amp; Viewer Assets">
+        <dependency>com.atlassian.auiplugin:ajs</dependency>
+
+        <context>atl.general</context>
+        <context>jira.general</context>
+        <context>jira.view.issue</context>
+        <context>jira.create.issue</context>
+        <context>jira.inline.edit</context>
+        <context>gh-rapid</context>
+
+        <resource type="download" name="gfm-editor.css" location="css/gfm-editor.css"/>
+        <resource type="download" name="gfm-editor.js" location="js/gfm-editor.js"/>
+        <resource type="download" name="md-to-wiki-paste.js" location="js/md-to-wiki-paste.js"/>
+    </web-resource>
+</atlassian-plugin>

@@ -56,11 +56,23 @@
         return false;
     }
 
+    function isCommentContext(textarea) {
+        if (!textarea) {
+            return false;
+        }
+        var name = (textarea.getAttribute('name') || '').toLowerCase();
+        var id = (textarea.getAttribute('id') || '').toLowerCase();
+        if (name === 'comment' || id === 'comment') {
+            return true;
+        }
+        return Boolean(textarea.closest && textarea.closest('#addcomment, #issue-comment-add, #comment-edit, form[action*="AddComment"], form[action*="EditComment"]'));
+    }
+
     function isInlineEditContext(textarea) {
         if (!textarea || !textarea.closest) {
             return false;
         }
-        if (isCreateDialogContext(textarea)) {
+        if (isCreateDialogContext(textarea) || isCommentContext(textarea)) {
             return false;
         }
         if (textarea.closest('#edit-issue-dialog, .jira-dialog-content, #issue-workflow-transition')) {
@@ -1103,19 +1115,130 @@
         return changed ? lines.join('\n') : null;
     }
 
-    function resolveRenderedFieldId(renderedContainer) {
+    function resolveRenderedTarget(renderedContainer) {
         if (!renderedContainer) {
             return null;
         }
+        // Check if inside a Jira comment block first
+        var commentBlock = renderedContainer.closest ? renderedContainer.closest('[id^="comment-"].activity-comment, [id^="comment-"].issue-data-block, [id^="comment-"]') : null;
+        if (commentBlock && commentBlock.id) {
+            var cm = commentBlock.id.match(/^comment-(\d+)$/);
+            if (cm) {
+                return { type: 'comment', commentId: cm[1] };
+            }
+        }
         var direct = renderedContainer.getAttribute('data-gfm-field-id');
         if (direct) {
-            return direct;
+            return { type: 'field', fieldId: direct };
         }
         var valHost = renderedContainer.closest ? renderedContainer.closest('[id$="-val"]') : null;
         if (valHost && valHost.id) {
-            return valHost.id.replace(/-val$/, '');
+            return { type: 'field', fieldId: valHost.id.replace(/-val$/, '') };
         }
         return null;
+    }
+
+    function updateNthImageWidthInMarkdown(markdown, targetIndex, widthPx) {
+        if (typeof markdown !== 'string') {
+            return null;
+        }
+        var lines = markdown.split('\n');
+        var inFence = false;
+        var seen = 0;
+        var changed = false;
+        var imgTokenRegex = /!\[([^\]]*)\]\(([^)]+)\)|!([^\s!|\r\n][^!|\r\n]*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico|tiff?|avif))(?:\|([^!\r\n]+))?!/gi;
+
+        for (var i = 0; i < lines.length; i++) {
+            var line = lines[i];
+            if (/^\s*```/.test(line)) {
+                inFence = !inFence;
+                continue;
+            }
+            if (inFence || line.indexOf('!') === -1) {
+                continue;
+            }
+            lines[i] = line.replace(imgTokenRegex, function (full, mdAlt, mdSrc, wikiFile, wikiParams) {
+                if (changed) {
+                    return full;
+                }
+                if (seen !== targetIndex) {
+                    seen++;
+                    return full;
+                }
+                seen++;
+                changed = true;
+                if (typeof mdSrc === 'string') {
+                    var baseAlt = (mdAlt || '').replace(/\|(?:width=)?\d+(?:x\d+)?$/i, '').trim() || 'screenshot';
+                    var newAlt = widthPx > 0 ? (baseAlt + '|width=' + widthPx) : baseAlt;
+                    return '![' + newAlt + '](' + mdSrc + ')';
+                }
+                if (typeof wikiFile === 'string') {
+                    return widthPx > 0 ? ('!' + wikiFile + '|width=' + widthPx + '!') : ('!' + wikiFile + '|thumbnail!');
+                }
+                return full;
+            });
+            if (changed) {
+                break;
+            }
+        }
+        return changed ? lines.join('\n') : null;
+    }
+
+    function persistMarkdownMutation(issueKey, target, mutatorFn) {
+        var ctx = getContextPath();
+        if (target.type === 'comment') {
+            var commentUrl = ctx + '/rest/api/2/issue/' + encodeURIComponent(issueKey) + '/comment/' + encodeURIComponent(target.commentId);
+            return fetch(commentUrl, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: { 'Accept': 'application/json' }
+            }).then(function (r) {
+                if (!r.ok) { throw new Error('HTTP ' + r.status); }
+                return r.json();
+            }).then(function (data) {
+                var currentBody = data ? data.body : null;
+                var updated = mutatorFn(currentBody);
+                if (updated === null) { throw new Error('Target token not found'); }
+                return fetch(commentUrl, {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Atlassian-Token': 'no-check'
+                    },
+                    body: JSON.stringify({ body: updated })
+                });
+            }).then(function (putResp) {
+                if (!putResp.ok) { throw new Error('HTTP ' + putResp.status); }
+            });
+        }
+
+        var issueUrl = ctx + '/rest/api/2/issue/' + encodeURIComponent(issueKey);
+        return fetch(issueUrl + '?fields=' + encodeURIComponent(target.fieldId), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+        }).then(function (r) {
+            if (!r.ok) { throw new Error('HTTP ' + r.status); }
+            return r.json();
+        }).then(function (data) {
+            var currentVal = data && data.fields ? data.fields[target.fieldId] : null;
+            var updated = mutatorFn(currentVal);
+            if (updated === null) { throw new Error('Target token not found'); }
+            var body = { fields: {} };
+            body.fields[target.fieldId] = updated;
+            return fetch(issueUrl, {
+                method: 'PUT',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Atlassian-Token': 'no-check'
+                },
+                body: JSON.stringify(body)
+            });
+        }).then(function (putResp) {
+            if (!putResp.ok) { throw new Error('HTTP ' + putResp.status); }
+        });
     }
 
     function resolvePageIssueKey() {
@@ -1136,6 +1259,71 @@
             return keyLink.getAttribute('data-issue-key') || (keyLink.textContent || '').trim();
         }
         return null;
+    }
+
+    function handleHoverImageResizeClick(sizeBtn) {
+        var wrap = sizeBtn.closest ? sizeBtn.closest('.gfm-img-wrap') : null;
+        var container = sizeBtn.closest ? sizeBtn.closest('.gfm-rendered-content') : null;
+        var img = wrap ? wrap.querySelector('img') : null;
+        if (!wrap || !container || !img) {
+            return;
+        }
+        var targetWidth = Number(sizeBtn.getAttribute('data-gfm-width') || 0);
+        var allImgs = Array.prototype.slice.call(container.querySelectorAll('img'));
+        var idx = allImgs.indexOf(img);
+        if (idx < 0) {
+            return;
+        }
+
+        var prevWidthAttr = img.getAttribute('width');
+        var prevStyleMaxWidth = img.style.maxWidth;
+
+        // Optimistic UI update
+        if (targetWidth > 0) {
+            img.setAttribute('width', String(targetWidth));
+            img.style.maxWidth = targetWidth + 'px';
+            img.style.height = 'auto';
+        } else {
+            img.removeAttribute('width');
+            img.style.maxWidth = '';
+            img.style.height = '';
+        }
+        wrap.querySelectorAll('.gfm-img-size-btn').forEach(function (b) {
+            b.classList.toggle('is-active', Number(b.getAttribute('data-gfm-width') || 0) === targetWidth);
+        });
+
+        // Case 1: Live Preview / Split inside active editor -> update textarea (with Ctrl+Z!)
+        var editorRoot = container.closest ? container.closest('.gfm-editor-root') : null;
+        if (editorRoot) {
+            var ta = editorRoot.querySelector('textarea.gfm-textarea');
+            if (ta) {
+                var updated = updateNthImageWidthInMarkdown(ta.value, idx, targetWidth);
+                if (updated !== null) {
+                    ta.setSelectionRange(0, ta.value.length);
+                    replaceSelection(ta, updated, updated.length, updated.length);
+                }
+            }
+            return;
+        }
+
+        // Case 2: View Issue field or Comment -> persist via Jira REST API
+        var issueKey = resolvePageIssueKey();
+        var target = resolveRenderedTarget(container);
+        if (!issueKey || !target) {
+            return;
+        }
+
+        persistMarkdownMutation(issueKey, target, function (md) {
+            return updateNthImageWidthInMarkdown(md, idx, targetWidth);
+        }).catch(function () {
+            // Rollback if user has no edit permission
+            if (prevWidthAttr) {
+                img.setAttribute('width', prevWidthAttr);
+            } else {
+                img.removeAttribute('width');
+            }
+            img.style.maxWidth = prevStyleMaxWidth;
+        });
     }
 
     function handleInteractiveCheckboxClick(checkbox) {
@@ -1166,52 +1354,34 @@
             return;
         }
 
-        // Case 2: View Issue rendered field -> persist toggle via Jira REST API without opening Inline Edit!
+        // Case 2: View Issue rendered field or Comment -> persist toggle via Jira REST API without opening Inline Edit!
         var issueKey = resolvePageIssueKey();
-        var fieldId = resolveRenderedFieldId(container);
-        if (!issueKey || !fieldId) {
+        var target = resolveRenderedTarget(container);
+        if (!issueKey || !target) {
             checkbox.checked = !nextChecked;
             return;
         }
 
-        var ctx = getContextPath();
         checkbox.disabled = true;
-        fetch(ctx + '/rest/api/2/issue/' + encodeURIComponent(issueKey) + '?fields=' + encodeURIComponent(fieldId), {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: { 'Accept': 'application/json' }
-        }).then(function (r) {
-            if (!r.ok) { throw new Error('HTTP ' + r.status); }
-            return r.json();
-        }).then(function (data) {
-            var currentVal = data && data.fields ? data.fields[fieldId] : null;
-            if (typeof currentVal !== 'string') {
-                throw new Error('Field value not editable');
-            }
-            var updatedMd = toggleNthCheckboxInMarkdown(currentVal, idx, nextChecked);
-            if (updatedMd === null) {
-                throw new Error('Checkbox index not found');
-            }
-            var body = { fields: {} };
-            body.fields[fieldId] = updatedMd;
-            return fetch(ctx + '/rest/api/2/issue/' + encodeURIComponent(issueKey), {
-                method: 'PUT',
-                credentials: 'same-origin',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Atlassian-Token': 'no-check'
-                },
-                body: JSON.stringify(body)
-            });
-        }).then(function (putResp) {
-            if (!putResp.ok) {
-                throw new Error('HTTP ' + putResp.status);
-            }
+        persistMarkdownMutation(issueKey, target, function (md) {
+            return toggleNthCheckboxInMarkdown(md, idx, nextChecked);
+        }).then(function () {
             checkbox.disabled = false;
         }).catch(function () {
             checkbox.checked = !nextChecked;
             checkbox.disabled = false;
         });
+    }
+
+    function detectCurrentImgWidthPreset(img) {
+        var w = Number(img.getAttribute('width') || 0);
+        if (!w && img.style && img.style.maxWidth) {
+            var m = String(img.style.maxWidth).match(/^(\d+)px$/);
+            if (m) {
+                w = Number(m[1]);
+            }
+        }
+        return (w === 300 || w === 500 || w === 800) ? w : 0;
     }
 
     function enhanceRenderedContainer(container) {
@@ -1226,11 +1396,37 @@
             cb.disabled = false;
         });
 
-        var stagedImgs = container.querySelectorAll('img[data-attachment-name]');
-        stagedImgs.forEach(function (img) {
+        // Hydrate staged temporary screenshots & attach lightweight CSS-hover resize bar
+        var imgs = container.querySelectorAll('img');
+        imgs.forEach(function (img) {
             var name = (img.getAttribute('data-attachment-name') || '').toLowerCase();
             if (name && localAttachmentPreviewUrls[name]) {
                 img.src = localAttachmentPreviewUrls[name];
+            }
+            if (img.parentNode && !img.parentNode.classList.contains('gfm-img-wrap')) {
+                var wrap = document.createElement('span');
+                wrap.className = 'gfm-img-wrap';
+                img.parentNode.insertBefore(wrap, img);
+                wrap.appendChild(img);
+
+                var activePreset = detectCurrentImgWidthPreset(img);
+                var bar = document.createElement('span');
+                bar.className = 'gfm-img-size-bar';
+                [
+                    { w: 300, label: '300' },
+                    { w: 500, label: '500' },
+                    { w: 800, label: '800' },
+                    { w: 0, label: '100%' }
+                ].forEach(function (preset) {
+                    var b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'gfm-img-size-btn' + (activePreset === preset.w ? ' is-active' : '');
+                    b.setAttribute('data-gfm-width', String(preset.w));
+                    b.title = preset.w > 0 ? ('Ширина ' + preset.w + 'px') : 'Полная ширина (100%)';
+                    b.textContent = preset.label;
+                    bar.appendChild(b);
+                });
+                wrap.appendChild(bar);
             }
         });
 
@@ -1296,8 +1492,31 @@
         return target.src ? target : null;
     }
 
-    // Capture-phase interception prevents Jira Inline Edit from opening when clicking an image, checkbox, or Copy button!
+    // Capture-phase interception prevents Jira Inline Edit from opening when clicking an image, resize bar, spoiler summary, checkbox, or Copy button!
     function interceptViewerPointerEvent(e) {
+        var sizeBtn = e.target && e.target.closest ? e.target.closest('.gfm-img-size-btn') : null;
+        if (sizeBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === 'function') {
+                e.stopImmediatePropagation();
+            }
+            if (e.type === 'click') {
+                handleHoverImageResizeClick(sizeBtn);
+            }
+            return;
+        }
+
+        // Spoiler <summary> toggle: stop propagation so Jira Inline Edit does NOT open, but keep native browser toggle (NO preventDefault)
+        var summaryEl = e.target && e.target.closest ? e.target.closest('.gfm-rendered-content summary') : null;
+        if (summaryEl) {
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === 'function') {
+                e.stopImmediatePropagation();
+            }
+            return;
+        }
+
         var checkbox = (e.target && e.target.tagName === 'INPUT' && e.target.type === 'checkbox'
             && e.target.closest && e.target.closest('.gfm-rendered-content')) ? e.target : null;
         if (checkbox) {
@@ -1380,6 +1599,7 @@
         var initialValue = textarea.value || '';
         var draftKey = getDraftKey(textarea);
         var inlineMode = isInlineEditContext(textarea);
+        var commentMode = isCommentContext(textarea);
         var isSubmitting = false;
 
         var savedMode = 'write';
@@ -1391,7 +1611,7 @@
         } catch (ignore) {}
 
         var root = document.createElement('div');
-        root.className = 'gfm-editor-root';
+        root.className = 'gfm-editor-root' + (commentMode ? ' gfm-comment-mode' : '');
         root.setAttribute('data-mode', savedMode);
 
         var toolbar = document.createElement('div');
@@ -1415,6 +1635,7 @@
                 '<button type="button" class="gfm-tool-btn" data-cmd="ol" title="Нумерованный список">1.</button>' +
                 '<button type="button" class="gfm-tool-btn" data-cmd="task" title="Чек-лист задач">☑</button>' +
                 '<button type="button" class="gfm-tool-btn" data-cmd="quote" title="Цитата">❝</button>' +
+                '<button type="button" class="gfm-tool-btn" data-cmd="spoiler" title="Спойлер (сворачиваемый блок)">▸ Спойлер</button>' +
                 '<span class="gfm-tool-sep"></span>' +
                 '<button type="button" class="gfm-tool-btn" data-cmd="code" title="Инлайн-код">&lt;/&gt;</button>' +
                 '<button type="button" class="gfm-tool-btn" data-cmd="codeblock" title="Блок кода">{ }</button>' +
@@ -1445,6 +1666,7 @@
                 '<div><b>Форматирование:</b> <code>**жирный**</code>, <code>*курсив*</code>, <code>~~зачёркнутый~~</code></div>' +
                 '<div><b>Код:</b> <code>`инлайн`</code> или блок <code>```java ... ```</code></div>' +
                 '<div><b>Упоминания и файлы:</b> <code>@имя</code> — человек, <code>@@</code> — вложения и скрины задачи</div>' +
+                '<div><b>Спойлер:</b> <code>:::spoiler Заголовок ... :::</code> или <code>&lt;details&gt;&lt;summary&gt;...&lt;/summary&gt;...&lt;/details&gt;</code></div>' +
                 '<div><b>Авто-бэкап:</b> текст сохраняется локально каждые 0.4с (защита от отвала VPN)</div>' +
             '</div>';
 
@@ -1676,6 +1898,9 @@
                 case 'ol': toggleLinePrefix(textarea, '', true); break;
                 case 'task': toggleLinePrefix(textarea, '- [ ] ', false); break;
                 case 'quote': toggleLinePrefix(textarea, '> ', false); break;
+                case 'spoiler':
+                    wrapBlockSelection(textarea, '\n:::spoiler Подробнее\n', '\n:::\n', 'Скрытый текст, лог или скриншот');
+                    break;
                 case 'code': wrapInlineSelection(textarea, '`', '`', 'code'); break;
                 case 'codeblock':
                     wrapBlockSelection(textarea, '\n```\n', '\n```\n', '// код');
@@ -1723,6 +1948,16 @@
         });
 
         textarea.addEventListener('keydown', function (e) {
+            if (commentMode && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                var cForm = textarea.closest ? textarea.closest('form') : null;
+                var submitBtn = cForm ? cForm.querySelector('#issue-comment-add-submit, button.submit, button[type="submit"], input[type="submit"]') : null;
+                if (submitBtn) {
+                    e.preventDefault();
+                    removeDraft(draftKey);
+                    submitBtn.click();
+                    return;
+                }
+            }
             handleSmartEnterAndTab(e, textarea);
         });
 

@@ -327,4 +327,83 @@ class GfmMarkdownServiceTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void rendersSpoilersSafelyAndPreservesSpoilerSyntaxInsideCodeFences() {
+        GfmMarkdownService service = new GfmMarkdownService();
+        String md = """
+                :::spoiler Логи ошибки <script>alert(1)</script>
+                **Внутри** `код` и список:
+                - пункт 1
+                :::
+
+                <details open onclick="alert(1)">
+                <summary onmouseover="alert(2)">GitHub Spoiler</summary>
+
+                Текст внутри HTML-спойлера
+                </details>
+
+                ```markdown
+                :::spoiler Это пример в коде
+                не превращается в тег
+                :::
+                ```
+                """;
+
+        String html = service.render(md);
+        Document doc = Jsoup.parseBodyFragment(html);
+
+        Elements details = doc.select("details");
+        assertEquals(2, details.size());
+
+        Element first = details.get(0);
+        assertTrue(first.hasClass("gfm-spoiler"));
+        assertEquals("Логи ошибки <script>alert(1)</script>", first.selectFirst("summary").text());
+        assertFalse(html.contains("<script>alert(1)</script>"));
+        assertEquals("Внутри", first.selectFirst("strong").text());
+
+        Element second = details.get(1);
+        assertTrue(second.hasAttr("open"));
+        assertFalse(second.hasAttr("onclick"));
+        assertFalse(second.selectFirst("summary").hasAttr("onmouseover"));
+        assertEquals("GitHub Spoiler", second.selectFirst("summary").text());
+
+        Element codeBlock = doc.selectFirst("pre > code.language-markdown");
+        assertNotNull(codeBlock);
+        assertTrue(codeBlock.text().contains(":::spoiler Это пример в коде"));
+    }
+
+    @Test
+    void preservesLegacyJiraWikiCodeNoformatAndQuoteBlocksInComments() {
+        GfmMarkdownService service = new GfmMarkdownService();
+        String legacyComment = """
+                Старый комментарий:
+                {code:java|title=Demo.java}
+                System.out.println("hello");
+                {code}
+
+                {noformat}
+                RAW_STACK_LINE_1
+                RAW_STACK_LINE_2
+                {noformat}
+
+                {quote}
+                Цитата из старого комментария
+                {quote}
+                """;
+
+        String html = service.render(legacyComment);
+        Document doc = Jsoup.parseBodyFragment(html);
+
+        Element javaCode = doc.selectFirst("pre > code.language-java");
+        assertNotNull(javaCode);
+        assertTrue(javaCode.text().contains("System.out.println(\"hello\");"));
+
+        assertTrue(doc.select("pre > code").size() >= 2);
+        assertTrue(html.contains("RAW_STACK_LINE_1"));
+
+        Element bq = doc.selectFirst("blockquote");
+        assertNotNull(bq);
+        assertTrue(bq.text().contains("Цитата из старого комментария"));
+    }
 }

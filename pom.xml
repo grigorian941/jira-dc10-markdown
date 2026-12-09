@@ -6,7 +6,7 @@
 
     <groupId>io.jollydarwin.jira</groupId>
     <artifactId>jira-markdown-dc10</artifactId>
-    <version>1.1.6</version>
+    <version>1.2.0</version>
     <packaging>atlassian-plugin</packaging>
 
     <name>Jira DC 10 GitHub Flavored Markdown</name>

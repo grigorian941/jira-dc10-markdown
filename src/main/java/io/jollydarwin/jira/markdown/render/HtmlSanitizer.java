@@ -34,7 +34,9 @@ final class HtmlSanitizer {
     private static Safelist createSafelist() {
         Safelist safelist = Safelist.relaxed()
                 .preserveRelativeLinks(true)
-                .addTags("del", "s", "ins", "hr", "kbd", "mark", "input")
+                .addTags("del", "s", "ins", "hr", "kbd", "mark", "input", "details", "summary")
+                .addAttributes("details", "open", "class")
+                .addAttributes("summary", "class")
                 .addAttributes("input", "type", "checked", "disabled")
                 .addAttributes("img", "src", "alt", "title", "width", "height", "style", "class", "data-attachment-name")
                 .addAttributes("code", "class", "align")

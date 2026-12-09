@@ -15,9 +15,13 @@ import org.commonmark.node.Node;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.AttributeProvider;
 import org.commonmark.renderer.html.HtmlRenderer;
+import org.jsoup.nodes.Entities;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Thread-safe server-side GitHub Flavored Markdown renderer for Jira Data Center 10.7.4.
@@ -85,12 +89,20 @@ public class GfmMarkdownService {
      * @param context  optional Jira {@link IssueRenderContext}
      * @return sanitized HTML string (never {@code null})
      */
+    private static final Pattern SPOILER_OPEN = Pattern.compile("^\\s*::: ?spoiler(?:\\s+(.*))?\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SPOILER_CLOSE = Pattern.compile("^\\s*:::\\s*$");
+    private static final Pattern WIKI_CODE_OPEN = Pattern.compile("^\\s*\\{code(?::([^}]*))?\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIKI_NOFORMAT_OPEN = Pattern.compile("^\\s*\\{noformat(?::[^}]*)?\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIKI_QUOTE_OPEN = Pattern.compile("^\\s*\\{quote\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIKI_LANG_EXTRACT = Pattern.compile("^(?:lang(?:uage)?=)?([a-zA-Z0-9_+#.-]+)");
+
     public String render(String markdown, IssueRenderContext context) {
         if (markdown == null || markdown.isEmpty()) {
             return "";
         }
 
-        Node document = PARSER.parse(markdown);
+        String normalized = preprocessCustomBlocks(markdown);
+        Node document = PARSER.parse(normalized);
         RenderMetadata metadata = new RenderMetadata();
         String contextPath = resolveContextPath();
 
@@ -105,6 +117,213 @@ public class GfmMarkdownService {
         }
 
         return HtmlSanitizer.sanitize(rawHtml);
+    }
+
+    /**
+     * Fast single-pass O(n) preprocessor supporting:
+     * 1) Custom Markdown spoilers: {@code :::spoiler Title ... :::} -> {@code <details><summary>...</summary>...</details>}
+     * 2) Legacy Jira Wiki blocks in old comments: {@code {code:lang}...{code}}, {@code {noformat}...{noformat}}, {@code {quote}...{quote}}.
+     * Never modifies content inside fenced code blocks ({@code ```}).
+     */
+    static String preprocessCustomBlocks(String markdown) {
+        String lower = markdown.toLowerCase(Locale.ROOT);
+        boolean mayHaveSpoiler = lower.contains(":::");
+        boolean mayHaveWikiBlock = lower.contains("{code") || lower.contains("{noformat") || lower.contains("{quote}");
+        if (!mayHaveSpoiler && !mayHaveWikiBlock) {
+            return markdown;
+        }
+
+        String[] lines = markdown.replace("\r\n", "\n").split("\n", -1);
+        StringBuilder out = new StringBuilder(markdown.length() + 64);
+
+        boolean inFence = false;
+        int openSpoilers = 0;
+        boolean inWikiCode = false;
+        boolean inWikiNoformat = false;
+        boolean inWikiQuote = false;
+
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+
+            if (inWikiCode) {
+                int closeIdx = indexOfIgnoreCase(line, "{code}");
+                if (closeIdx >= 0) {
+                    String before = line.substring(0, closeIdx);
+                    if (!before.isEmpty()) {
+                        out.append(before).append('\n');
+                    }
+                    out.append("```\n");
+                    String after = line.substring(closeIdx + 6);
+                    if (!after.isBlank()) {
+                        out.append(after).append('\n');
+                    }
+                    inWikiCode = false;
+                } else {
+                    out.append(line).append('\n');
+                }
+                continue;
+            }
+
+            if (inWikiNoformat) {
+                int closeIdx = indexOfIgnoreCase(line, "{noformat}");
+                if (closeIdx >= 0) {
+                    String before = line.substring(0, closeIdx);
+                    if (!before.isEmpty()) {
+                        out.append(before).append('\n');
+                    }
+                    out.append("```\n");
+                    String after = line.substring(closeIdx + 10);
+                    if (!after.isBlank()) {
+                        out.append(after).append('\n');
+                    }
+                    inWikiNoformat = false;
+                } else {
+                    out.append(line).append('\n');
+                }
+                continue;
+            }
+
+            if (inWikiQuote) {
+                int closeIdx = indexOfIgnoreCase(line, "{quote}");
+                if (closeIdx >= 0) {
+                    String before = line.substring(0, closeIdx);
+                    if (!before.isBlank()) {
+                        out.append("> ").append(before).append('\n');
+                    }
+                    out.append('\n');
+                    String after = line.substring(closeIdx + 7);
+                    if (!after.isBlank()) {
+                        out.append(after).append('\n');
+                    }
+                    inWikiQuote = false;
+                } else {
+                    out.append("> ").append(line).append('\n');
+                }
+                continue;
+            }
+
+            if (line.trim().startsWith("```")) {
+                inFence = !inFence;
+                out.append(line).append('\n');
+                continue;
+            }
+
+            if (!inFence) {
+                if (mayHaveSpoiler) {
+                    Matcher spoilerOpen = SPOILER_OPEN.matcher(line);
+                    if (spoilerOpen.matches()) {
+                        String rawTitle = spoilerOpen.group(1);
+                        String title = (rawTitle == null || rawTitle.isBlank()) ? "Подробнее" : rawTitle.trim();
+                        out.append("\n<details class=\"gfm-spoiler\">\n<summary>")
+                                .append(Entities.escape(title))
+                                .append("</summary>\n\n");
+                        openSpoilers++;
+                        continue;
+                    }
+                    if (openSpoilers > 0 && SPOILER_CLOSE.matcher(line).matches()) {
+                        out.append("\n</details>\n\n");
+                        openSpoilers--;
+                        continue;
+                    }
+                }
+
+                if (mayHaveWikiBlock) {
+                    Matcher codeOpen = WIKI_CODE_OPEN.matcher(line);
+                    if (codeOpen.matches()) {
+                        String lang = extractWikiCodeLang(codeOpen.group(1));
+                        String rest = codeOpen.group(2) != null ? codeOpen.group(2) : "";
+                        int inlineClose = indexOfIgnoreCase(rest, "{code}");
+                        out.append("```").append(lang).append('\n');
+                        if (inlineClose >= 0) {
+                            out.append(rest, 0, inlineClose).append("\n```\n");
+                            String tail = rest.substring(inlineClose + 6);
+                            if (!tail.isBlank()) {
+                                out.append(tail).append('\n');
+                            }
+                        } else {
+                            if (!rest.isEmpty()) {
+                                out.append(rest).append('\n');
+                            }
+                            inWikiCode = true;
+                        }
+                        continue;
+                    }
+
+                    Matcher nofOpen = WIKI_NOFORMAT_OPEN.matcher(line);
+                    if (nofOpen.matches()) {
+                        String rest = nofOpen.group(1) != null ? nofOpen.group(1) : "";
+                        int inlineClose = indexOfIgnoreCase(rest, "{noformat}");
+                        out.append("```\n");
+                        if (inlineClose >= 0) {
+                            out.append(rest, 0, inlineClose).append("\n```\n");
+                        } else {
+                            if (!rest.isEmpty()) {
+                                out.append(rest).append('\n');
+                            }
+                            inWikiNoformat = true;
+                        }
+                        continue;
+                    }
+
+                    Matcher qOpen = WIKI_QUOTE_OPEN.matcher(line);
+                    if (qOpen.matches()) {
+                        String rest = qOpen.group(1) != null ? qOpen.group(1) : "";
+                        int inlineClose = indexOfIgnoreCase(rest, "{quote}");
+                        if (inlineClose >= 0) {
+                            out.append("> ").append(rest, 0, inlineClose).append("\n\n");
+                        } else {
+                            if (!rest.isBlank()) {
+                                out.append("> ").append(rest).append('\n');
+                            }
+                            inWikiQuote = true;
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            out.append(line).append('\n');
+        }
+
+        if (inWikiCode || inWikiNoformat) {
+            out.append("```\n");
+        }
+        while (openSpoilers > 0) {
+            out.append("\n</details>\n");
+            openSpoilers--;
+        }
+
+        if (out.length() > 0 && out.charAt(out.length() - 1) == '\n' && !markdown.endsWith("\n")) {
+            out.setLength(out.length() - 1);
+        }
+        return out.toString();
+    }
+
+    private static int indexOfIgnoreCase(String haystack, String needleLower) {
+        if (haystack == null || haystack.isEmpty()) {
+            return -1;
+        }
+        return haystack.toLowerCase(Locale.ROOT).indexOf(needleLower);
+    }
+
+    private static String extractWikiCodeLang(String params) {
+        if (params == null || params.isBlank()) {
+            return "";
+        }
+        for (String part : params.split("\\|")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (trimmed.contains("=") && !trimmed.toLowerCase(Locale.ROOT).startsWith("lang")) {
+                continue;
+            }
+            Matcher m = WIKI_LANG_EXTRACT.matcher(trimmed);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return "";
     }
 
     private String resolveContextPath() {

@@ -19,7 +19,7 @@ Zero external CDN dependencies — works completely offline in air-gapped enterp
 - **Hybrid `⇄ MD → Jira Wiki` Helper**: optional one-click Markdown-to-Wiki converter button on standard Jira Wiki textareas for legacy projects.
 
 ### 2. Modern GitHub-Style Markdown Editor
-- **Full Formatting Toolbar & Shortcuts**: `H1`–`H3`, **Bold** (`Ctrl+B`), *Italic* (`Ctrl+I`), ~~Strikethrough~~, bullet/numbered lists, task checklists (`- [ ]`), blockquotes, inline code, fenced code blocks (with 1-click **Copy** button in view mode), 3×3 GFM table generator, links (`Ctrl+K`), `@` mentions, and built-in cheat sheet (`?`).
+- **Full Formatting Toolbar & Shortcuts**: `H1`–`H3`, **Bold** (`Ctrl+B`), *Italic* (`Ctrl+I`), ~~Strikethrough~~, bullet/numbered lists, task checklists (`- [ ]`), blockquotes, collapsible spoilers (`▸ Спойлер` / `:::spoiler Title ... :::` & GitHub `<details><summary>`), inline code, fenced code blocks (with 1-click **Copy** button in view mode), 3×3 GFM table generator, links (`Ctrl+K`), `@` mentions, and built-in cheat sheet (`?`).
 - **3 View Modes + Fullscreen**: `Write` | `Split` (side-by-side live server preview) | `Preview` + `Fullscreen` (`Esc` to exit), with mode preference persisted in `localStorage`.
 - **Native `Ctrl+Z` / `Ctrl+Shift+Z` Undo/Redo**: all toolbar actions use `execCommand('insertText')` so every formatting action can be undone seamlessly.
 - **Smart Editing**: auto-continuation of lists & checklists on `Enter`, indentation with `Tab` / `Shift+Tab`, clean inline wrapping (never splits `**` across trailing newlines), and full support for **Jira 10 Light & Dark themes** (Atlassian Design Tokens).
@@ -27,7 +27,8 @@ Zero external CDN dependencies — works completely offline in air-gapped enterp
 ### 3. Inline Screenshots & Attachments
 - **`Ctrl+V` Clipboard Paste & Drag-and-Drop**: paste screenshots directly into text — automatically uploaded to Jira attachments and inserted as `![screenshot-...png](screenshot-...png)`.
 - **Works in the Create Issue Dialog too**: backed by a dedicated REST endpoint (`POST /rest/markdown-gfm/1.0/temp-attachment`) using Jira's official `TemporaryWebAttachmentManager` with strict per-project `CREATE_ATTACHMENTS` permission checks — images appear inline immediately in preview and attach permanently upon clicking **Create**.
-- **Image Sizing & Lightbox Zoom**: resize screenshots in 1 click (`800px / 500px / 300px / Auto` via `![alt|width=500](file.png)`), full responsive width for legacy Jira `!image.png|thumbnail!` syntax, and click-to-zoom Lightbox (captured cleanly without accidentally triggering Jira Inline Edit).
+- **Image Sizing & Lightbox Zoom**: hover over any screenshot in Live Preview, View Issue, or Comments to resize in 1 click (`300 / 500 / 800 / 100%` via `![alt|width=500](file.png)`), full responsive width for legacy Jira `!image.png|thumbnail!` syntax, and click-to-zoom Lightbox (captured cleanly without accidentally triggering Jira Inline Edit).
+- **Comments Support (`Comment` Field Renderer)**: compact comment editor mode, `Ctrl+Enter` quick submit, `localStorage` draft backup, in-place interactive checklists & hover image resize inside comments, plus fast O(n) compatibility for legacy Jira Wiki `{code}`, `{noformat}`, and `{quote}` blocks in older comments.
 
 ### 4. Mentions, Attachment Picker & Interactive Checklists
 - **`@` User Mentions**: built-in user picker (`/rest/api/2/user/picker` with `/rest/api/2/user/search` fallback, Cyrillic & full-name search) inserting `[~username]` safely without colliding with Jira's `mentions-feature`.
@@ -55,7 +56,7 @@ This project was originally inspired by the legacy 2012 Atlassian Labs ShipIt ex
 
 ## Installation (Jira Data Center 10.x)
 
-1. Download the latest pre-built `.jar` from **[Releases](https://github.com/grigorian941/jira-dc10-markdown/releases)** (e.g. `jira-markdown-dc10-1.1.6.jar`).
+1. Download the latest pre-built `.jar` from **[Releases](https://github.com/grigorian941/jira-dc10-markdown/releases)** (e.g. `jira-markdown-dc10-1.2.0.jar`).
 2. In Jira, go to **Administration (⚙️) → Manage apps → Manage apps → Upload app** and upload the `.jar`.
 3. Enable in one of two ways:
    - **As a Custom Field:** **Issues → Custom fields → Add custom field → All → `Markdown Field (GFM)`**.
@@ -73,7 +74,7 @@ mvn -s settings.xml clean test package
 
 The installable OSGi plugin artifact is generated at:
 ```text
-target/jira-markdown-dc10-1.1.6.jar
+target/jira-markdown-dc10-1.2.0.jar
 ```
 
 ---

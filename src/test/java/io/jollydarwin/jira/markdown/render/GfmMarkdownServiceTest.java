@@ -406,4 +406,55 @@ class GfmMarkdownServiceTest {
         assertNotNull(bq);
         assertTrue(bq.text().contains("Цитата из старого комментария"));
     }
+
+    @Test
+    void preservesLegacyJiraWikiHeadingsMonospaceNestedBulletsAndLinks() {
+        GfmMarkdownService service = new GfmMarkdownService();
+        String legacyComment = """
+                h3. 1. Что показывает UI
+                В dashboard.js ({{{}#hero-score{}}}) выводится {{evt.score}} (в {{{}%{}}}):
+                ** для сотрудника ({{{}role="staff"{}}}) — балл совпадения;
+                ** для посетителя — с профилем {}посетителя{}, порог {}{{0.50}}{}.
+                {color:#172b4d}Цветной текст{color} и [документация|https://example.com/docs] и [https://example.com/raw].
+                bq. Одиночная цитата
+                {panel:title=Важно}
+                Текст внутри панели с {{inline_key}}
+                {panel}
+                Markdown code span `{{keep_literal}}` и объект {} остаются.
+                """;
+
+        String html = service.render(legacyComment);
+        Document doc = Jsoup.parseBodyFragment(html);
+
+        Element h3 = doc.selectFirst("h3");
+        assertNotNull(h3);
+        assertEquals("1. Что показывает UI", h3.text());
+
+        Elements items = doc.select("ul > li");
+        assertEquals(2, items.size());
+        assertTrue(items.get(0).text().contains("для сотрудника"));
+        assertTrue(items.get(1).text().contains("профилем посетителя"));
+        assertFalse(html.contains("{{{}"));
+        assertFalse(html.contains("{}{{"));
+        assertFalse(html.contains("{color"));
+
+        Elements codes = doc.select("code");
+        List<String> codeTexts = codes.eachText();
+        assertTrue(codeTexts.contains("#hero-score"));
+        assertTrue(codeTexts.contains("evt.score"));
+        assertTrue(codeTexts.contains("%"));
+        assertTrue(codeTexts.contains("role=\"staff\""));
+        assertTrue(codeTexts.contains("0.50"));
+        assertTrue(codeTexts.contains("inline_key"));
+        assertTrue(codeTexts.contains("{{keep_literal}}"));
+
+        Element labeledLink = doc.selectFirst("a[href=https://example.com/docs]");
+        assertNotNull(labeledLink);
+        assertEquals("документация", labeledLink.text());
+        assertNotNull(doc.selectFirst("a[href=https://example.com/raw]"));
+
+        assertTrue(doc.select("blockquote").size() >= 2);
+        assertTrue(doc.text().contains("Цветной текст"));
+        assertTrue(doc.text().contains("и объект {} остаются"));
+    }
 }

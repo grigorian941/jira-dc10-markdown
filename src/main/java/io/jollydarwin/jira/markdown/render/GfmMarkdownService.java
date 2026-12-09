@@ -94,7 +94,20 @@ public class GfmMarkdownService {
     private static final Pattern WIKI_CODE_OPEN = Pattern.compile("^\\s*\\{code(?::([^}]*))?\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern WIKI_NOFORMAT_OPEN = Pattern.compile("^\\s*\\{noformat(?::[^}]*)?\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern WIKI_QUOTE_OPEN = Pattern.compile("^\\s*\\{quote\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIKI_PANEL_OPEN = Pattern.compile("^\\s*\\{panel(?::([^}]*))?\\}\\s*(.*)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern WIKI_LANG_EXTRACT = Pattern.compile("^(?:lang(?:uage)?=)?([a-zA-Z0-9_+#.-]+)");
+    private static final Pattern WIKI_HEADING = Pattern.compile("^h([1-6])\\.\\s+(.+)$");
+    private static final Pattern WIKI_NESTED_BULLET = Pattern.compile("^(\\*{2,6})\\s+(.+)$");
+    private static final Pattern WIKI_BQ = Pattern.compile("^bq\\.\\s+(.+)$");
+    private static final Pattern WIKI_MONO_ESCAPED = Pattern.compile("\\{\\{\\{\\}([^\\n{}]+?)\\{\\}\\}\\}");
+    private static final Pattern WIKI_MONO_WRAPPED = Pattern.compile("\\{\\}\\{\\{([^\\n{}]+?)\\}\\}\\{\\}");
+    private static final Pattern WIKI_MONO = Pattern.compile("\\{\\{([^\\n{}]+?)\\}\\}");
+    private static final Pattern WIKI_EMPTY_BRACE_PREFIX = Pattern.compile("(?<=^|[\\s(\\[])\\{\\}(?=\\S)");
+    private static final Pattern WIKI_EMPTY_BRACE_SUFFIX = Pattern.compile("(?<=\\S)\\{\\}(?=[\\s.,;:!?\\])]|$)");
+    private static final Pattern WIKI_COLOR_TAG = Pattern.compile("\\{color(?::[^}]*)?\\}", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIKI_LINK_LABELED = Pattern.compile("\\[([^\\]|\\n]+)\\|(https?://[^\\]\\s]+|mailto:[^\\]\\s]+)\\]");
+    private static final Pattern WIKI_LINK_BARE = Pattern.compile("\\[(https?://[^\\]\\s]+)\\]");
+    private static final Pattern INLINE_CODE_SPAN = Pattern.compile("(`+[^`]+`+)");
 
     public String render(String markdown, IssueRenderContext context) {
         if (markdown == null || markdown.isEmpty()) {
@@ -122,14 +135,25 @@ public class GfmMarkdownService {
     /**
      * Fast single-pass O(n) preprocessor supporting:
      * 1) Custom Markdown spoilers: {@code :::spoiler Title ... :::} -> {@code <details><summary>...</summary>...</details>}
-     * 2) Legacy Jira Wiki blocks in old comments: {@code {code:lang}...{code}}, {@code {noformat}...{noformat}}, {@code {quote}...{quote}}.
-     * Never modifies content inside fenced code blocks ({@code ```}).
+     * 2) Legacy Jira Wiki syntax in old comments:
+     *    - Blocks: {@code {code:lang}}, {@code {noformat}}, {@code {quote}}, {@code {panel}}
+     *    - Headings & quotes: {@code h1. .. h6.}, {@code bq. }
+     *    - Nested bullet lists: {@code ** item}, {@code *** item}
+     *    - Monospace & Visual Editor brace artifacts: {@code {{code}}}, {@code {{{}code{}}}}, {@code {}{{code}}{}}, {@code {}word{}}
+     *    - Links & color tags: {@code [label|https://...]}, {@code [https://...]}, {@code {color:...}...{color}}
+     * Never modifies content inside fenced code blocks ({@code ```}) or inline backtick code spans.
      */
     static String preprocessCustomBlocks(String markdown) {
         String lower = markdown.toLowerCase(Locale.ROOT);
         boolean mayHaveSpoiler = lower.contains(":::");
-        boolean mayHaveWikiBlock = lower.contains("{code") || lower.contains("{noformat") || lower.contains("{quote}");
-        if (!mayHaveSpoiler && !mayHaveWikiBlock) {
+        boolean mayHaveWikiBlock = lower.contains("{code") || lower.contains("{noformat")
+                || lower.contains("{quote}") || lower.contains("{panel");
+        boolean mayHaveWikiInline = markdown.contains("{{") || markdown.contains("{}")
+                || lower.contains("{color")
+                || markdown.contains("|http") || markdown.contains("|mailto:") || markdown.contains("[http")
+                || containsLegacyWikiLinePrefix(markdown);
+
+        if (!mayHaveSpoiler && !mayHaveWikiBlock && !mayHaveWikiInline) {
             return markdown;
         }
 
@@ -141,6 +165,7 @@ public class GfmMarkdownService {
         boolean inWikiCode = false;
         boolean inWikiNoformat = false;
         boolean inWikiQuote = false;
+        boolean inWikiPanel = false;
 
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
@@ -155,7 +180,7 @@ public class GfmMarkdownService {
                     out.append("```\n");
                     String after = line.substring(closeIdx + 6);
                     if (!after.isBlank()) {
-                        out.append(after).append('\n');
+                        out.append(mayHaveWikiInline ? normalizeLegacyWikiLine(after) : after).append('\n');
                     }
                     inWikiCode = false;
                 } else {
@@ -174,7 +199,7 @@ public class GfmMarkdownService {
                     out.append("```\n");
                     String after = line.substring(closeIdx + 10);
                     if (!after.isBlank()) {
-                        out.append(after).append('\n');
+                        out.append(mayHaveWikiInline ? normalizeLegacyWikiLine(after) : after).append('\n');
                     }
                     inWikiNoformat = false;
                 } else {
@@ -183,21 +208,23 @@ public class GfmMarkdownService {
                 continue;
             }
 
-            if (inWikiQuote) {
-                int closeIdx = indexOfIgnoreCase(line, "{quote}");
+            if (inWikiQuote || inWikiPanel) {
+                String closeTag = inWikiPanel ? "{panel}" : "{quote}";
+                int closeIdx = indexOfIgnoreCase(line, closeTag);
                 if (closeIdx >= 0) {
                     String before = line.substring(0, closeIdx);
                     if (!before.isBlank()) {
-                        out.append("> ").append(before).append('\n');
+                        out.append("> ").append(mayHaveWikiInline ? normalizeLegacyWikiLine(before) : before).append('\n');
                     }
                     out.append('\n');
-                    String after = line.substring(closeIdx + 7);
+                    String after = line.substring(closeIdx + closeTag.length());
                     if (!after.isBlank()) {
-                        out.append(after).append('\n');
+                        out.append(mayHaveWikiInline ? normalizeLegacyWikiLine(after) : after).append('\n');
                     }
                     inWikiQuote = false;
+                    inWikiPanel = false;
                 } else {
-                    out.append("> ").append(line).append('\n');
+                    out.append("> ").append(mayHaveWikiInline ? normalizeLegacyWikiLine(line) : line).append('\n');
                 }
                 continue;
             }
@@ -238,7 +265,7 @@ public class GfmMarkdownService {
                             out.append(rest, 0, inlineClose).append("\n```\n");
                             String tail = rest.substring(inlineClose + 6);
                             if (!tail.isBlank()) {
-                                out.append(tail).append('\n');
+                                out.append(mayHaveWikiInline ? normalizeLegacyWikiLine(tail) : tail).append('\n');
                             }
                         } else {
                             if (!rest.isEmpty()) {
@@ -269,16 +296,46 @@ public class GfmMarkdownService {
                     if (qOpen.matches()) {
                         String rest = qOpen.group(1) != null ? qOpen.group(1) : "";
                         int inlineClose = indexOfIgnoreCase(rest, "{quote}");
+                        out.append('\n');
                         if (inlineClose >= 0) {
-                            out.append("> ").append(rest, 0, inlineClose).append("\n\n");
+                            String body = rest.substring(0, inlineClose);
+                            out.append("> ").append(mayHaveWikiInline ? normalizeLegacyWikiLine(body) : body).append("\n\n");
                         } else {
                             if (!rest.isBlank()) {
-                                out.append("> ").append(rest).append('\n');
+                                out.append("> ").append(mayHaveWikiInline ? normalizeLegacyWikiLine(rest) : rest).append('\n');
                             }
                             inWikiQuote = true;
                         }
                         continue;
                     }
+
+                    Matcher pOpen = WIKI_PANEL_OPEN.matcher(line);
+                    if (pOpen.matches()) {
+                        String title = extractWikiPanelTitle(pOpen.group(1));
+                        String rest = pOpen.group(2) != null ? pOpen.group(2) : "";
+                        int inlineClose = indexOfIgnoreCase(rest, "{panel}");
+                        out.append('\n');
+                        if (!title.isEmpty()) {
+                            out.append("> **").append(title).append("**\n");
+                        }
+                        if (inlineClose >= 0) {
+                            String body = rest.substring(0, inlineClose);
+                            if (!body.isBlank()) {
+                                out.append("> ").append(mayHaveWikiInline ? normalizeLegacyWikiLine(body) : body).append('\n');
+                            }
+                            out.append('\n');
+                        } else {
+                            if (!rest.isBlank()) {
+                                out.append("> ").append(mayHaveWikiInline ? normalizeLegacyWikiLine(rest) : rest).append('\n');
+                            }
+                            inWikiPanel = true;
+                        }
+                        continue;
+                    }
+                }
+
+                if (mayHaveWikiInline) {
+                    line = normalizeLegacyWikiLine(line);
                 }
             }
 
@@ -297,6 +354,150 @@ public class GfmMarkdownService {
             out.setLength(out.length() - 1);
         }
         return out.toString();
+    }
+
+    private static boolean containsLegacyWikiLinePrefix(String text) {
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            if (i == 0 || text.charAt(i - 1) == '\n') {
+                char c = text.charAt(i);
+                if (c == 'h' && i + 3 < len && text.charAt(i + 1) >= '1' && text.charAt(i + 1) <= '6'
+                        && text.charAt(i + 2) == '.' && text.charAt(i + 3) == ' ') {
+                    return true;
+                }
+                if (c == '*' && i + 2 < len && text.charAt(i + 1) == '*') {
+                    int j = i + 2;
+                    while (j < len && text.charAt(j) == '*') {
+                        j++;
+                    }
+                    if (j < len && text.charAt(j) == ' ') {
+                        return true;
+                    }
+                }
+                if (c == 'b' && i + 3 < len && text.charAt(i + 1) == 'q'
+                        && text.charAt(i + 2) == '.' && text.charAt(i + 3) == ' ') {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeLegacyWikiLine(String line) {
+        if (line == null || line.isEmpty()) {
+            return line;
+        }
+        String result = line;
+
+        Matcher h = WIKI_HEADING.matcher(result);
+        if (h.matches()) {
+            int level = Integer.parseInt(h.group(1));
+            result = "#".repeat(level) + " " + normalizeLegacyWikiInline(h.group(2));
+            return result;
+        }
+
+        Matcher bq = WIKI_BQ.matcher(result);
+        if (bq.matches()) {
+            return "> " + normalizeLegacyWikiInline(bq.group(1));
+        }
+
+        Matcher bullet = WIKI_NESTED_BULLET.matcher(result);
+        if (bullet.matches()) {
+            int level = bullet.group(1).length();
+            return "  ".repeat(level - 1) + "- " + normalizeLegacyWikiInline(bullet.group(2));
+        }
+
+        return normalizeLegacyWikiInline(result);
+    }
+
+    private static String normalizeLegacyWikiInline(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        if (text.indexOf('{') < 0 && text.indexOf('[') < 0) {
+            return text;
+        }
+        // Preserve existing Markdown inline code spans (`...`)
+        if (text.indexOf('`') < 0) {
+            return transformWikiInlineChunk(text);
+        }
+        Matcher m = INLINE_CODE_SPAN.matcher(text);
+        StringBuilder sb = new StringBuilder(text.length());
+        int last = 0;
+        while (m.find()) {
+            if (m.start() > last) {
+                sb.append(transformWikiInlineChunk(text.substring(last, m.start())));
+            }
+            sb.append(m.group(1));
+            last = m.end();
+        }
+        if (last < text.length()) {
+            sb.append(transformWikiInlineChunk(text.substring(last)));
+        }
+        return sb.toString();
+    }
+
+    private static String transformWikiInlineChunk(String chunk) {
+        String s = chunk;
+        if (s.contains("{{{}") && s.contains("{}}}")) {
+            s = replaceWithInlineCode(WIKI_MONO_ESCAPED, s);
+        }
+        if (s.contains("{}{{") && s.contains("}}{}")) {
+            s = replaceWithInlineCode(WIKI_MONO_WRAPPED, s);
+        }
+        if (s.contains("{{") && s.contains("}}")) {
+            s = replaceWithInlineCode(WIKI_MONO, s);
+        }
+        if (s.contains("{}")) {
+            s = WIKI_EMPTY_BRACE_PREFIX.matcher(s).replaceAll("");
+            s = WIKI_EMPTY_BRACE_SUFFIX.matcher(s).replaceAll("");
+        }
+        if (s.indexOf('{') >= 0 && s.toLowerCase(Locale.ROOT).contains("{color")) {
+            s = WIKI_COLOR_TAG.matcher(s).replaceAll("");
+        }
+        if (s.indexOf('[') >= 0) {
+            if (s.contains("|http") || s.contains("|mailto:")) {
+                s = WIKI_LINK_LABELED.matcher(s).replaceAll("[$1]($2)");
+            }
+            if (s.contains("[http")) {
+                s = WIKI_LINK_BARE.matcher(s).replaceAll("<$1>");
+            }
+        }
+        return s;
+    }
+
+    private static String replaceWithInlineCode(Pattern pattern, String input) {
+        Matcher m = pattern.matcher(input);
+        StringBuilder sb = new StringBuilder(input.length());
+        int last = 0;
+        while (m.find()) {
+            sb.append(input, last, m.start());
+            String code = m.group(1);
+            if (code.indexOf('`') >= 0) {
+                sb.append("`` ").append(code).append(" ``");
+            } else {
+                sb.append('`').append(code).append('`');
+            }
+            last = m.end();
+        }
+        if (last == 0) {
+            return input;
+        }
+        sb.append(input, last, input.length());
+        return sb.toString();
+    }
+
+    private static String extractWikiPanelTitle(String params) {
+        if (params == null || params.isBlank()) {
+            return "";
+        }
+        for (String part : params.split("\\|")) {
+            String trimmed = part.trim();
+            if (trimmed.toLowerCase(Locale.ROOT).startsWith("title=")) {
+                return trimmed.substring(6).trim();
+            }
+        }
+        return "";
     }
 
     private static int indexOfIgnoreCase(String haystack, String needleLower) {

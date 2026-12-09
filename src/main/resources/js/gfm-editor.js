@@ -215,12 +215,23 @@
         textarea.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
+    function focusNoScroll(el) {
+        if (!el || typeof el.focus !== 'function') {
+            return;
+        }
+        try {
+            el.focus({ preventScroll: true });
+        } catch (ignore) {
+            el.focus();
+        }
+    }
+
     function replaceSelection(textarea, replacement, selectStartOffset, selectEndOffset) {
         var start = textarea.selectionStart || 0;
         var end = textarea.selectionEnd || 0;
         var scrollTop = textarea.scrollTop;
 
-        textarea.focus();
+        focusNoScroll(textarea);
         textarea.setSelectionRange(start, end);
 
         var insertedViaCommand = false;
@@ -1592,9 +1603,36 @@
         }
         textarea.setAttribute('data-gfm-mounted', 'true');
 
-        // Defense-in-depth against Jira mentions-feature (mountPhantomCaret) and Wiki RichTextEditor
-        textarea.classList.remove('wiki-textfield', 'mentionable', 'richeditor-cover');
+        // Defense-in-depth against Jira mentions-feature (mountPhantomCaret), Wiki RichTextEditor, and Jira auto-expand height jumps
+        textarea.classList.remove('wiki-textfield', 'mentionable', 'richeditor-cover', 'aui-expanding-textarea');
+        textarea.style.height = '';
+        textarea.style.maxHeight = '';
         hideDuplicateLegacyToolbars(textarea);
+
+        // Prevent browser/Jira focus-scroll jump ("turbo scroll" down to comments) when starting text selection at top of long textarea
+        textarea.addEventListener('mousedown', function () {
+            if (document.activeElement !== textarea) {
+                var savedWinX = window.scrollX || window.pageXOffset || 0;
+                var savedWinY = window.scrollY || window.pageYOffset || 0;
+                var savedTaScroll = textarea.scrollTop;
+                var scrollParent = textarea.closest ? textarea.closest('.issue-body-content, #issue-content, .ghx-detail-contents, .jira-dialog-content') : null;
+                var savedParentScroll = scrollParent ? scrollParent.scrollTop : 0;
+
+                focusNoScroll(textarea);
+
+                requestAnimationFrame(function () {
+                    if (Math.abs((window.scrollY || window.pageYOffset || 0) - savedWinY) > 24) {
+                        window.scrollTo(savedWinX, savedWinY);
+                    }
+                    if (scrollParent && Math.abs(scrollParent.scrollTop - savedParentScroll) > 24) {
+                        scrollParent.scrollTop = savedParentScroll;
+                    }
+                    if (Math.abs(textarea.scrollTop - savedTaScroll) > 40) {
+                        textarea.scrollTop = savedTaScroll;
+                    }
+                });
+            }
+        }, true);
 
         var initialValue = textarea.value || '';
         var draftKey = getDraftKey(textarea);
